@@ -20,7 +20,7 @@ fn evaluate(script: &str, config: &str) -> Result<String, String> {
 }
 
 fn evaluate_within(script: &str, config: &str, budget: Budget) -> Result<String, String> {
-    super::run(script.as_bytes(), config, budget, quiet())
+    super::run(script.as_bytes(), config, budget, quiet(), None)
         .map(|out| out.unwrap_or_else(|| config.to_string()))
         .map_err(|error| error.to_string())
 }
@@ -407,6 +407,62 @@ fn says_nothing_came_back_when_main_only_changed_its_argument() {
     );
 
     assert_eq!(result.unwrap(), None);
+}
+
+#[test]
+fn injects_js_yaml() {
+    let result = run(
+        "function main(config) { config.parsed = jsyaml.load('a: 1'); return config }",
+        json!({}),
+    )
+    .unwrap();
+
+    assert_eq!(result["parsed"], json!({"a": 1}));
+}
+
+#[test]
+fn fetch_awaits_the_host_and_exposes_the_response() {
+    let fetcher: ScriptFetch = std::sync::Arc::new(|request| {
+        Box::pin(async move {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.url, "https://example.test/data");
+            assert_eq!(
+                request.headers,
+                vec![
+                    ("X-Test".to_string(), "1".to_string()),
+                    ("Referer".to_string(), "https://example.test/".to_string()),
+                ]
+            );
+            assert_eq!(request.body.as_deref(), Some("hello"));
+            Ok(ScriptFetchResponse {
+                status: 200,
+                text: r#"{"ok":true}"#.to_string(),
+            })
+        })
+    });
+    let output = super::run(
+        br#"async function main(config) {
+          const response = await fetch('https://example.test/data', {
+            method: 'POST',
+            body: 'hello',
+            headers: {'X-Test': '1'},
+            referer: 'https://example.test/',
+          });
+          config.status = response.status;
+          config.body = response.json();
+          return config;
+        }"#,
+        r#"{"mode":"rule"}"#,
+        Budget::for_input(2),
+        quiet(),
+        Some(fetcher),
+    )
+    .unwrap()
+    .unwrap();
+    let result: Json = serde_json::from_str(&output).unwrap();
+
+    assert_eq!(result["status"], json!(200));
+    assert_eq!(result["body"], json!({"ok": true}));
 }
 
 #[test]

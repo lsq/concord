@@ -15,7 +15,10 @@ use concord_config::yaml::ParsedDocument;
 use concord_config::{ConfigError, Map, read_document};
 
 use recipe::{apply_patch, restrict_source, script_input, script_output, withhold_host_effects};
-use script::run_profile_script;
+pub use script::{
+    ScriptFetch, ScriptFetchError, ScriptFetchFuture, ScriptFetchRequest, ScriptFetchResponse,
+};
+use script::{run_profile_script, run_profile_script_with_fetch};
 
 pub use recipe::{Projection, Recipe, project};
 
@@ -43,6 +46,11 @@ pub trait Host {
     fn build(&self) -> &str;
 
     fn console(&self, script: &str) -> Console;
+
+    /// The host's `fetch` for profile scripts; none leaves the global absent.
+    fn fetch(&self) -> Option<ScriptFetch> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +144,14 @@ fn scripted(
         return Ok(kept.unwrap_or(document));
     }
     let input = script_input(&document).map_err(failed)?;
-    let output = run_profile_script(&code, &input, host.console(script)).map_err(failed)?;
+    let console = host.console(script);
+    let fetch = host.fetch();
+    let output = if fetch.is_some() {
+        run_profile_script_with_fetch(&code, &input, console, fetch)
+    } else {
+        run_profile_script(&code, &input, console)
+    }
+    .map_err(failed)?;
     drop(input);
     let text = output.as_deref().unwrap_or_default();
     host.keep(&slot, &format!("{key}\n{text}"));
